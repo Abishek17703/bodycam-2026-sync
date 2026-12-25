@@ -199,12 +199,36 @@ def process_case(case):
         tok_948 = get_token(TOK_948_REF)
         q = urllib.parse.quote(f"'{pid}' in parents and name='{fn.replace(chr(39), '')}' and trashed=false")
         existing = drive_req(f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,size)", tok_948).get("files", [])
-        if existing and int(existing[0].get("size", 0)) == int(case.get("size") or 0) and int(existing[0].get("size", 0)) > 0:
+        if existing and int(existing[0].get("size", 0)) > 1_000_000:
             log(f"{cid}: already exists ({fn})")
             shutil.rmtree(case_dir, ignore_errors=True)
             return
-        subprocess.run(["pip", "install", "-q", "gdown"], check=False)
-        subprocess.run(["gdown", f"https://drive.google.com/uc?id={case['src_id']}", "-O", out_p], check=False, timeout=900)
+        import http.cookiejar
+        UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        ep = f"https://drive.google.com/u/0/get_video_info?docid={case['src_id']}&drive_originator_app=303"
+        body = opener.open(urllib.request.Request(ep, headers={"User-Agent": UA}), timeout=30).read().decode("utf-8", "ignore")
+        parsed = urllib.parse.parse_qs(body)
+        pr = json.loads(parsed["player_response"][0])
+        sd = pr.get("streamingData", {})
+        fmts = [f for f in sd.get("formats", []) if f.get("url")]
+        afmts = [f for f in sd.get("adaptiveFormats", []) if f.get("url")]
+        best_prog = max(fmts, key=lambda x: x.get("height", 0)) if fmts else None
+        vid_afmts = [f for f in afmts if "video/mp4" in f.get("mimeType", "")]
+        aud_afmts = [f for f in afmts if "audio/mp4" in f.get("mimeType", "")]
+        best_avid = max(vid_afmts, key=lambda x: x.get("height", 0)) if vid_afmts else None
+        best_aaud = max(aud_afmts, key=lambda x: x.get("bitrate", 0)) if aud_afmts else None
+        def dl_stream(s_url, dst_file):
+            with opener.open(urllib.request.Request(s_url, headers={"User-Agent": UA}), timeout=600) as r, open(dst_file, "wb") as fp:
+                shutil.copyfileobj(r, fp, 4 * 1024 * 1024)
+        if best_avid and best_aaud and (not best_prog or best_avid.get("height", 0) > best_prog.get("height", 0)):
+            vp, ap = out_p + ".v.mp4", out_p + ".a.m4a"
+            dl_stream(best_avid["url"], vp)
+            dl_stream(best_aaud["url"], ap)
+            subprocess.run(["ffmpeg", "-y", "-i", vp, "-i", ap, "-c", "copy", out_p], check=False, timeout=300)
+        elif best_prog:
+            dl_stream(best_prog["url"], out_p)
         if os.path.exists(out_p) and os.path.getsize(out_p) > 0:
             upload_file_resumable(tok_948, pid, out_p, remote_name=fn)
             log(f"{cid}: uploaded {fn} ({os.path.getsize(out_p)}b)")
@@ -239,7 +263,7 @@ def process_case(case):
         tok_main = get_token(TOK_MAIN_REF)
         q = urllib.parse.quote(f"'{pid}' in parents and name='{fn.replace(chr(39), '')}' and trashed=false")
         existing = drive_req(f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,size)", tok_main).get("files", [])
-        if existing and int(existing[0].get("size", 0)) == int(case.get("size") or 0) and int(existing[0].get("size", 0)) > 0:
+        if existing and int(existing[0].get("size", 0)) > 1_000_000:
             shutil.rmtree(case_dir, ignore_errors=True)
             return
         subprocess.run(["curl", "-sL", "--retry", "3", "-o", out_p, case["url"]], check=False, timeout=900)
