@@ -197,12 +197,6 @@ def process_case(case):
         os.makedirs(case_dir, exist_ok=True)
         out_p = os.path.join(case_dir, fn)
         tok_948 = get_token(TOK_948_REF)
-        q = urllib.parse.quote(f"'{pid}' in parents and name='{fn.replace(chr(39), '')}' and trashed=false")
-        existing = drive_req(f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,size)", tok_948).get("files", [])
-        if existing and int(existing[0].get("size", 0)) > 1_000_000:
-            log(f"{cid}: already exists ({fn})")
-            shutil.rmtree(case_dir, ignore_errors=True)
-            return
         import http.cookiejar
         UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
         cj = http.cookiejar.CookieJar()
@@ -252,7 +246,7 @@ def process_case(case):
             else:
                 with opener.open(urllib.request.Request(s_url, headers={"User-Agent": UA}), timeout=600) as r, open(dst_file, "wb") as fp:
                     shutil.copyfileobj(r, fp, 4 * 1024 * 1024)
-        if best_avid and best_aaud and (not best_prog or best_avid.get("height", 0) > best_prog.get("height", 0)):
+        if best_avid and best_aaud and (not best_prog or best_avid.get("height", 0) >= best_prog.get("height", 0)):
             vp, ap = out_p + ".v.mp4", out_p + ".a.m4a"
             dl_stream(best_aaud["url"], ap)
             dl_stream(best_avid["url"], vp)
@@ -261,7 +255,11 @@ def process_case(case):
             dl_stream(best_prog["url"], out_p)
         tok_948 = get_token(TOK_948_REF)
         if os.path.exists(out_p) and os.path.getsize(out_p) > 0:
-            upload_file_resumable(tok_948, pid, out_p, remote_name=fn)
+            try:
+                upload_file_resumable(tok_948, pid, out_p, remote_name=fn)
+            except urllib.error.HTTPError as ue:
+                log(f"{cid}: 948 upload err {ue.code} {ue.read().decode('utf-8','ignore')[:200]}; trying tok_main")
+                upload_file_resumable(get_token(TOK_MAIN_REF), pid, out_p, remote_name=fn)
             log(f"{cid}: uploaded {fn} ({os.path.getsize(out_p)}b)")
         else:
             log(f"{cid}: FAILED download {fn}")
