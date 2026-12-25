@@ -219,16 +219,47 @@ def process_case(case):
         aud_afmts = [f for f in afmts if "audio/mp4" in f.get("mimeType", "")]
         best_avid = max(vid_afmts, key=lambda x: x.get("height", 0)) if vid_afmts else None
         best_aaud = max(aud_afmts, key=lambda x: x.get("bitrate", 0)) if aud_afmts else None
+        from concurrent.futures import ThreadPoolExecutor
         def dl_stream(s_url, dst_file):
-            with opener.open(urllib.request.Request(s_url, headers={"User-Agent": UA}), timeout=600) as r, open(dst_file, "wb") as fp:
-                shutil.copyfileobj(r, fp, 4 * 1024 * 1024)
+            r0 = opener.open(urllib.request.Request(s_url, headers={"User-Agent": UA, "Range": "bytes=0-1"}), timeout=30)
+            cr = r0.headers.get("Content-Range", "")
+            r0.close()
+            total = int(cr.split("/")[-1]) if "/" in cr else 0
+            if total > 10 * 1024 * 1024:
+                chunk_sz = 16 * 1024 * 1024
+                ranges = [(i, min(i + chunk_sz - 1, total - 1)) for i in range(0, total, chunk_sz)]
+                part_files = []
+                def fetch_part(idx_rng):
+                    idx, (st, en) = idx_rng
+                    pf = f"{dst_file}.p{idx:04d}"
+                    for _ in range(4):
+                        try:
+                            req = urllib.request.Request(s_url, headers={"User-Agent": UA, "Range": f"bytes={st}-{en}"})
+                            with opener.open(req, timeout=180) as resp, open(pf, "wb") as fp:
+                                shutil.copyfileobj(resp, fp, 2 * 1024 * 1024)
+                            if os.path.getsize(pf) == (en - st + 1):
+                                return pf
+                        except Exception:
+                            time.sleep(2)
+                    raise RuntimeError(f"chunk {idx} failed")
+                with ThreadPoolExecutor(max_workers=12) as ex:
+                    part_files = list(ex.map(fetch_part, enumerate(ranges)))
+                with open(dst_file, "wb") as out_f:
+                    for pf in part_files:
+                        with open(pf, "rb") as in_f:
+                            shutil.copyfileobj(in_f, out_f, 4 * 1024 * 1024)
+                        os.remove(pf)
+            else:
+                with opener.open(urllib.request.Request(s_url, headers={"User-Agent": UA}), timeout=600) as r, open(dst_file, "wb") as fp:
+                    shutil.copyfileobj(r, fp, 4 * 1024 * 1024)
         if best_avid and best_aaud and (not best_prog or best_avid.get("height", 0) > best_prog.get("height", 0)):
             vp, ap = out_p + ".v.mp4", out_p + ".a.m4a"
-            dl_stream(best_avid["url"], vp)
             dl_stream(best_aaud["url"], ap)
+            dl_stream(best_avid["url"], vp)
             subprocess.run(["ffmpeg", "-y", "-i", vp, "-i", ap, "-c", "copy", out_p], check=False, timeout=300)
         elif best_prog:
             dl_stream(best_prog["url"], out_p)
+        tok_948 = get_token(TOK_948_REF)
         if os.path.exists(out_p) and os.path.getsize(out_p) > 0:
             upload_file_resumable(tok_948, pid, out_p, remote_name=fn)
             log(f"{cid}: uploaded {fn} ({os.path.getsize(out_p)}b)")
