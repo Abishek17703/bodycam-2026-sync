@@ -190,6 +190,28 @@ def patch_file_resumable(token, file_id, local_path, mime="application/octet-str
 
 def process_case(case):
     cid = case["case_id"]
+    if case.get("source_type") == "gdrive_to_948":
+        fn = case["name"]
+        pid = case["parent_id"]
+        case_dir = os.path.join(STAGING_ROOT, cid)
+        os.makedirs(case_dir, exist_ok=True)
+        out_p = os.path.join(case_dir, fn)
+        tok_948 = get_token(TOK_948_REF)
+        q = urllib.parse.quote(f"'{pid}' in parents and name='{fn.replace(chr(39), '')}' and trashed=false")
+        existing = drive_req(f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,size)", tok_948).get("files", [])
+        if existing and int(existing[0].get("size", 0)) == int(case.get("size") or 0) and int(existing[0].get("size", 0)) > 0:
+            log(f"{cid}: already exists ({fn})")
+            shutil.rmtree(case_dir, ignore_errors=True)
+            return
+        subprocess.run(["pip", "install", "-q", "gdown"], check=False)
+        subprocess.run(["gdown", f"https://drive.google.com/uc?id={case['src_id']}", "-O", out_p], check=False, timeout=900)
+        if os.path.exists(out_p) and os.path.getsize(out_p) > 0:
+            upload_file_resumable(tok_948, pid, out_p, remote_name=fn)
+            log(f"{cid}: uploaded {fn} ({os.path.getsize(out_p)}b)")
+        else:
+            log(f"{cid}: FAILED download {fn}")
+        shutil.rmtree(case_dir, ignore_errors=True)
+        return
     if case.get("source_type") == "clearance_decrypted":
         fn = case["name"].replace("/", "_")
         case_dir = os.path.join(STAGING_ROOT, cid)
